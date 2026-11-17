@@ -96,7 +96,7 @@ def split_by_patient(samples, val_split, seed=42):
 
 # ---------- source manifest ----------
 LEGACY_CLASS_SOURCE = {"glioma": "brats-ucsf", "meningioma": "brats-men",
-                       "metastasis": "figshare-mets", "pituitary": "pituitary-net"}
+                       "metastasis": "figshare-mets", "pituitary": "brisc"}
 
 
 def load_manifest(data_dir=DATA_DIR):

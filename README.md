@@ -13,10 +13,10 @@ have more than one source, so that "which dataset?" no longer answers "which dis
 
 | Class      | Sources                                                        | Sequence         |
 |------------|----------------------------------------------------------------|------------------|
-| glioma     | BraTS 2021 (UCSF-PDGM cases by default) + Figshare (Cheng)     | T1 post-contrast |
+| glioma     | BraTS 2021 (Kaggle `dschettler8845/brats-2021-task1`; UCSF-PDGM cases by default) + Figshare (Cheng) | T1 post-contrast |
 | meningioma | BraTS-style meningioma set + Figshare (Cheng)                  | T1 post-contrast |
 | metastasis | Figshare brain metastasis NIfTI set                            | T1 post-contrast |
-| pituitary  | Pituitary NET MRI dataset (Figshare), optional                 | T1 post-contrast |
+| pituitary  | BRISC 2025 (Kaggle `briscdataset/brisc2025`, 2D, no patient IDs); Pituitary NET optional | T1 post-contrast |
 | notumor    | IXI healthy controls (3 hospitals) + tumor-free BraTS slices   | T1 / T1 post-contrast |
 
 See `docs/datasets.md` for where to get these and for more tumor types.

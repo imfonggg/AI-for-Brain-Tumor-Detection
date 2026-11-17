@@ -20,6 +20,9 @@ Sources (each flag adds one source; a class can have several):
     metastasis  --metastasis_dir / --download_metastasis
                                     Figshare brain metastasis NIfTI set (*_img / *_msk)
     pituitary   --pituitary_root    Pituitary NET MRI dataset (Figshare 10.6084/m9.figshare.27894084)
+    pituitary + --brisc_root        BRISC 2025 (Kaggle briscdataset/brisc2025): 6,000 2D T1 post-contrast
+    (others)                        JPEG slices, official train/test split, NO patient IDs. Pituitary by
+                                    default; --brisc_classes adds glioma, meningioma, notumor.
     notumor     --ixi / --ixi_dir   IXI healthy controls, T1 (three hospitals: Guys, HH, IOP)
     notumor     --notumor_from_tumor_patients
                                     tumor-free slices from the BraTS patients (same scanners)
@@ -49,6 +52,7 @@ import glob
 import hashlib
 import math
 import os
+import random
 import re
 import shutil
 import tarfile
@@ -80,6 +84,11 @@ IXI_T1_URL = "http://biomedic.doc.ic.ac.uk/brain-development/downloads/IXI/IXI-T
 METASTASIS_IMAGES_URL = "https://ndownloader.figshare.com/files/39604831"   # NIFTIs_Images.zip (~8.5 GB)
 METASTASIS_MASKS_URL = "https://ndownloader.figshare.com/files/39603652"    # NIFTIs_Masks.zip (~12 MB)
 FIGSHARE_LABELS = {1: "meningioma", 2: "glioma", 3: "pituitary"}
+BRISC_FOLDERS = {"glioma": "glioma", "meningioma": "meningioma", "pituitary": "pituitary",
+                 "no_tumor": "notumor"}                      # BRISC folder -> our class name
+BRISC_PLANES = {"ax": "axial", "co": "coronal", "sa": "sagittal"}
+# brisc2025_<split>_<index>_<tumor>_<view>_<sequence>.jpg
+BRISC_NAME = re.compile(r"^brisc2025_(train|test)_(\d+)_([a-z]{2})_(ax|co|sa)_([a-z0-9]+)$", re.I)
 
 # Manifest rows collected during the run, written by write_manifest()
 ROWS = []
@@ -599,6 +608,123 @@ def process_figshare(root, args, classes=("glioma", "meningioma"), source="figsh
         print(f"{cls} ({source}): saved slices from {counts[cls]} patients")
 
 
+# ---------- tar-packaged BraTS (e.g. Kaggle dschettler8845/brats-2021-task1) ----------
+_BRATS_MEMBER = re.compile(r"_(t1ce|t1c|t1|t1n|seg)\.nii(\.gz)?$")
+_BRATS_CASE = re.compile(r"(BraTS\d{4}_\d+)")
+
+
+def ensure_extracted(root, tmp_dir, keep_ids=None):
+    """BraTS mirrors sometimes ship as .tar archives (BraTS2021_Training_Data.tar).
+    If `root` already holds *seg.nii* files, return it unchanged. Otherwise stream every
+    non-validation .tar under it and extract only the T1 / T1ce / seg volumes (of the cases in
+    keep_ids, if given) into <tmp_dir>/brats_extracted, and return that folder."""
+    if glob.glob(f"{root}/**/*seg.nii*", recursive=True):
+        return root
+    tars = sorted(t for t in glob.glob(f"{root}/**/*.tar*", recursive=True)
+                  if "valid" not in os.path.basename(t).lower() and os.path.isfile(t))
+    if not tars:
+        return root                      # nothing to extract; process_brats will report 0 cases
+    dest = os.path.join(tmp_dir, "brats_extracted")
+    os.makedirs(dest, exist_ok=True)
+    keep = set(keep_ids) if keep_ids is not None else None
+    n = 0
+    for t in tars:
+        print(f"extracting needed volumes from {t} -> {dest}")
+        with tarfile.open(t, "r:*") as tar:
+            for m in tar:
+                name = os.path.basename(m.name)
+                if not (m.isfile() and _BRATS_MEMBER.search(name)):
+                    continue
+                case = _BRATS_CASE.search(name)
+                case = case.group(1) if case else os.path.basename(os.path.dirname(m.name))
+                if keep is not None and case not in keep:
+                    continue
+                os.makedirs(os.path.join(dest, case), exist_ok=True)
+                with open(os.path.join(dest, case, name), "wb") as f:
+                    shutil.copyfileobj(tar.extractfile(m), f)
+                n += 1
+    print(f"extracted {n} volumes")
+    return dest
+
+
+# ---------- BRISC 2025: 2D slices, official split, no patient IDs ----------
+def _pixel_hash(path):
+    arr = np.asarray(Image.open(path).convert("L"))
+    return hashlib.sha256(arr.tobytes() + str(arr.shape).encode()).hexdigest()
+
+
+def process_brisc(root, args, classes=("pituitary",), source="brisc"):
+    """BRISC 2025 classification task. Keeps the dataset's own train/test split (it has no
+    patient IDs, so each image is its own group). Exact pixel duplicates are dropped, and any
+    Training image that is pixel-identical to a Testing image is removed, because a third-party
+    audit found such overlaps in the published split. Images get the 2D version of the
+    harmonization (1 mm pixels, rough skull strip, per-image intensity normalization, same
+    field of view). BRISC publishes no pixel spacing; --brisc_pixel_mm is the pixel size of a
+    512-px-wide image (default 0.49, the same assumption as the Figshare set)."""
+    tasks = sorted(glob.glob(f"{root}/**/classification_task", recursive=True), key=len)
+    base = tasks[0] if tasks else root
+    cfg = harmonize_config(args)
+    rng = random.Random(args.seed)
+    cap = args.brisc_max_images or args.max_patients * args.slices_per_patient
+    caps = {"Training": int(cap * 0.8), "Testing": cap - int(cap * 0.8)}
+    wanted = {folder: cls for folder, cls in BRISC_FOLDERS.items() if cls in classes}
+    if not wanted:
+        raise ValueError(f"--brisc_classes must be among {sorted(BRISC_FOLDERS.values())}")
+
+    paths = {}
+    for folder, cls in wanted.items():
+        for split, out_split in (("train", "Training"), ("test", "Testing")):
+            paths[(out_split, cls)] = sorted(glob.glob(f"{base}/{split}/{folder}/*.jpg"))
+    if not any(paths.values()):
+        raise RuntimeError(f"No BRISC images found under {base}/<train|test>/<class>/*.jpg")
+
+    test_hashes = {_pixel_hash(p) for (split, _), ps in paths.items() if split == "Testing" for p in ps}
+    seen, dropped = set(), 0
+    saved = defaultdict(int)
+    for (split, cls), ps in sorted(paths.items()):
+        keep = []
+        for p in ps:
+            h = _pixel_hash(p)
+            if h in seen or (split == "Training" and h in test_hashes):
+                dropped += 1
+                continue
+            seen.add(h)
+            keep.append(p)
+        if len(keep) > caps[split]:
+            keep = sorted(rng.sample(keep, caps[split]))
+        out = os.path.join(args.out_dir, split, cls)
+        os.makedirs(out, exist_ok=True)
+        for p in keep:
+            stem = os.path.splitext(os.path.basename(p))[0]
+            m = BRISC_NAME.match(stem)
+            plane = BRISC_PLANES.get(m.group(4).lower(), "axial") if m else "axial"
+            pid = f"brisc-{split.lower()}-{m.group(2)}" if m else f"brisc-{stem}"
+            dst = f"{out}/{pid}_{hz.PLANE_TAG[plane]}000.jpg"     # <pid>_<plane>### keeps data_loader grouping
+            image = np.asarray(Image.open(p).convert("L"), np.float32)
+            if args.preprocessing == "legacy":
+                u8 = to_uint8(image, args.min_brain_voxels)
+                if u8 is None:
+                    continue
+                Image.fromarray(u8).resize((IMG_SIZE, IMG_SIZE), Image.BILINEAR).save(dst, quality=95)
+            else:
+                pixel_mm = args.brisc_pixel_mm * 512 / image.shape[0]
+                img1 = hz.ndimage.zoom(np.clip(image, 0, None), pixel_mm / cfg.spacing_mm, order=1)
+                nz = img1[img1 > 0]
+                if nz.size == 0:
+                    continue
+                brain = (hz.heuristic_brain_mask(img1, cfg.spacing_mm) if cfg.skullstrip != "none"
+                         else hz.clean_mask(img1 > hz.otsu_threshold(nz)))
+                if brain.sum() < args.min_brain_voxels:
+                    continue
+                norm = hz.normalize_intensity(img1 * brain, brain, cfg.intensity)
+                hz.render_slice(norm, brain, plane, cfg, already_oriented=True).save(dst, quality=95)
+            record(args.out_dir, dst, cls, source, pid, plane)
+            saved[(split, cls)] += 1
+    print(f"brisc ({source}): dropped {dropped} duplicate / train-test-overlap images")
+    for (split, cls), n in sorted(saved.items()):
+        print(f"  {split:<8} {cls:<12} {n:>5} images (each its own group: no patient IDs)")
+
+
 def summarize(out_dir):
     """Print image and patient counts per split/class, and per source if a manifest exists."""
     for split in ("Training", "Testing"):
@@ -649,6 +775,16 @@ def main():
                         help="Download the Figshare metastasis set (~8.5 GB) into tmp_dir")
     parser.add_argument("--pituitary_root", default=None,
                         help="Pituitary NET dataset folder (<pid>_T1 + <pid>_tumour files)")
+    parser.add_argument("--brisc_root", default=None,
+                        help="BRISC 2025 folder (contains classification_task/train|test/<class>/)")
+    parser.add_argument("--brisc_classes", nargs="+", default=["pituitary"],
+                        choices=sorted(BRISC_FOLDERS.values()),
+                        help="Which BRISC classes to use. pituitary alone makes 'looks like BRISC' "
+                             "a shortcut for pituitary; adding the other classes removes it")
+    parser.add_argument("--brisc_pixel_mm", type=float, default=0.49,
+                        help="Assumed pixel size of a 512-px-wide BRISC image (not published)")
+    parser.add_argument("--brisc_max_images", type=int, default=None,
+                        help="Cap per class (default: max_patients * slices_per_patient)")
     parser.add_argument("--ixi", action="store_true",
                         help="Stream IXI T1 healthy controls (needs internet)")
     parser.add_argument("--ixi_dir", default=None,
@@ -699,7 +835,9 @@ def main():
         ucsf_map = None if args.all_brats else load_ucsf_mapping()
         if ucsf_map is not None:
             print(f"UCSF-PDGM cases that are in BraTS 2021: {len(ucsf_map)}")
-        process_brats(args.glioma_root, "glioma", args,
+        glioma_root = ensure_extracted(args.glioma_root, args.tmp_dir,
+                                       keep_ids=None if ucsf_map is None else set(ucsf_map))
+        process_brats(glioma_root, "glioma", args,
                       source="brats-ucsf" if ucsf_map is not None else "brats2021",
                       keep_ids=ucsf_map, image_patterns=brats_image)
     if args.meningioma_root:
@@ -715,6 +853,8 @@ def main():
         process_brats(args.pituitary_root, "pituitary", args, source="pituitary-net",
                       image_patterns=PITUITARY_IMAGE, mask_patterns=PITUITARY_MASK,
                       already_stripped=False)
+    if args.brisc_root:
+        process_brisc(args.brisc_root, args, classes=tuple(args.brisc_classes))
     if args.ixi_dir:
         process_ixi_dir(args.ixi_dir, args, hospitals=args.ixi_hospitals)
     elif args.ixi:

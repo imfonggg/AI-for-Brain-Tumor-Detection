@@ -41,8 +41,10 @@ SCRIPT = HERE / "nifti_slices.py"
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--glioma_root", default="/kaggle/input/datasets/vietanh21/brats-2021-task-1-dataset")
+    p.add_argument("--glioma_root", default="/kaggle/input/datasets/dschettler8845/brats-2021-task1")
     p.add_argument("--meningioma_root", default="/kaggle/input/datasets/dukhailly/meningioma")
+    p.add_argument("--brisc_root", default="/kaggle/input/datasets/briscdataset/brisc2025")
+    p.add_argument("--brisc_classes", nargs="+", default=["pituitary"])
     p.add_argument("--out_dir", default="/kaggle/working/data_real")
     p.add_argument("--slices_per_patient", type=int, default=8)
     p.add_argument("--max_patients", type=int, default=400)
@@ -82,6 +84,8 @@ def build_slices(args):
         "--slices_per_patient", str(args.slices_per_patient),
         "--max_patients", str(args.max_patients),
     ]
+    if args.brisc_root:
+        cmd += ["--brisc_root", args.brisc_root, "--brisc_classes", *args.brisc_classes]
     if not args.no_ixi:
         cmd.append("--ixi")
     if args.all_brats:

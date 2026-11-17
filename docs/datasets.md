@@ -18,6 +18,24 @@ weight the loss if pituitary ends up much smaller.
 Pituitary tumors are small and sit at the skull base, so `pick_tumor_slices` will
 choose low axial slices. Check the preview grid in the Kaggle notebook.
 
+## BRISC 2025 (current pituitary source)
+
+Kaggle `briscdataset/brisc2025`: 6,000 2D T1 post-contrast JPEG slices (5,000 train / 1,000 test),
+four classes, axial/coronal/sagittal, with the dataset's own train/test split. Run
+`nifti_slices.py --brisc_root <folder>` (`--brisc_classes` picks classes, default pituitary).
+
+- **No patient IDs.** Every image is its own group, so patient-level splitting and bootstrap
+  resampled by patient are not possible for BRISC rows. Report pituitary results as image-level.
+- **Train/test overlap.** An independent audit found 104 pixel-identical train/test images in the
+  published split; `process_brisc` drops any Training image identical to a Testing image.
+  Near-duplicates are not detected.
+- **Single source.** With pituitary only, BRISC's look identifies pituitary. Pass all four classes
+  (`--brisc_classes glioma meningioma pituitary notumor`) or add Pituitary NET (`--pituitary_root`).
+- **Pixel size is assumed** (0.49 mm at 512 px, `--brisc_pixel_mm`); BRISC does not publish it.
+
+BraTS 2021 from Kaggle `dschettler8845/brats-2021-task1` may be packaged as `.tar`; `nifti_slices.py`
+extracts only the T1/T1ce/seg volumes it needs.
+
 ## Other tumor types
 
 | Type | Dataset | Patients | Scans | Access |
