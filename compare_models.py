@@ -24,6 +24,14 @@ def read_metrics(path):
         return list(csv.DictReader(csv_file))
 
 
+def number(row, key):
+    """Float value of a metric column, NaN if the column is missing or empty.
+
+    CSVs from before balanced accuracy / macro F1 were added lack those columns.
+    """
+    return float(row[key]) if row.get(key) not in (None, "") else float("nan")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("csv_files", nargs="+",
@@ -37,11 +45,14 @@ def main():
     classes = sorted({row["class"] for row in per_class})
 
     print("\nOverall (Testing/ set):")
-    print(f"  {'model':<18}{'accuracy':>10}{'precision':>11}{'recall':>9}{'f1':>9}")
+    print(f"  {'model':<18}{'accuracy':>10}{'bal. acc':>10}{'macro f1':>10}"
+          f"{'precision':>11}{'recall':>9}{'f1':>9}")
     for row in overall:
-        print(f"  {row['model']:<18}{float(row['accuracy']):>10.4f}"
-              f"{float(row['precision']):>11.4f}{float(row['recall']):>9.4f}"
-              f"{float(row['f1']):>9.4f}")
+        print(f"  {row['model']:<18}{number(row, 'accuracy'):>10.4f}"
+              f"{number(row, 'balanced_accuracy'):>10.4f}{number(row, 'macro_f1'):>10.4f}"
+              f"{number(row, 'precision'):>11.4f}{number(row, 'recall'):>9.4f}"
+              f"{number(row, 'f1'):>9.4f}")
+    print("  (precision/recall/f1 here are support-weighted)")
 
     print("\nPer-class recall (how many of each class were caught):")
     print(f"  {'class':<14}" + "".join(f"{m:>18}" for m in models))
@@ -54,7 +65,8 @@ def main():
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     out_csv = os.path.join(OUTPUT_DIR, "model_comparison.csv")
     with open(out_csv, "w", newline="", encoding="utf-8") as csv_file:
-        writer = csv.DictWriter(csv_file, fieldnames=list(rows[0].keys()))
+        fieldnames = list(dict.fromkeys(key for row in rows for key in row))
+        writer = csv.DictWriter(csv_file, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(rows)
     print(f"\nCombined metrics saved to {out_csv}")
@@ -63,7 +75,7 @@ def main():
     fig, axes = plt.subplots(1, len(METRICS), figsize=(5 * len(METRICS), 4), sharey=True)
     x = np.arange(len(classes))
     width = 0.8 / len(models)
-    for ax, metric in zip(axes, METRICS):
+    for ax, metric in zip(axes, METRICS, strict=True):
         for i, model in enumerate(models):
             values = [next((float(r[metric]) for r in per_class
                             if r["model"] == model and r["class"] == cls), 0.0)

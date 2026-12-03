@@ -120,9 +120,8 @@ python evaluate.py --checkpoint outputs/efficientnet_b0_best.pt
 
 This saves `outputs/efficientnet_b0_confusion_matrix.png`.
 
-**Note:** `hybrid_svm.py` and `grad_cam.py` still assume a ResNet50
-checkpoint (they reference `model.fc` and `model.layer4[-1]` directly) and
-have not been updated to support EfficientNet-B0 in this branch.
+**Note:** `hybrid_svm.py` still assumes a ResNet50 checkpoint (it references
+`model.fc` directly). `grad_cam.py` supports both ResNet50 and EfficientNet-B0.
 
 ## 3c. Train both models on Kaggle (whole pipeline on Kaggle)
 
@@ -161,9 +160,19 @@ This prints overall and per-class results side by side and saves
 python evaluate.py --checkpoint outputs/resnet50_best.pt
 ```
 
-This prints accuracy, precision, recall, and F1 (overall and per-class), and saves a
-confusion matrix image to `outputs/resnet50_confusion_matrix.png`. Check per-class
-recall for glioma, meningioma, and pituitary rather than relying on accuracy alone.
+This prints accuracy, balanced accuracy, macro F1, weighted precision/recall/F1 and
+the per-class report, and saves to `outputs/` (change with `--output_dir`):
+
+| File | Contents |
+|---|---|
+| `resnet50_confusion_matrix.png` | counts and row-normalized matrix side by side (diagonal of the right panel = per-class recall) |
+| `resnet50_confusion_matrix.csv` | raw counts, rows = true class, columns = predicted |
+| `resnet50_classification_report.txt` / `.json` | sklearn per-class precision/recall/F1/support, plus balanced accuracy and macro F1 |
+| `resnet50_predictions.csv` | one row per test slice: path, true, predicted, confidence |
+
+The test set is imbalanced, so report balanced accuracy and macro F1 next to plain
+accuracy: they weight every class equally, so a weak minority class (e.g. metastasis)
+can't hide behind a large one.
 
 To also save the overall and per-class metrics to a CSV file, provide its path with
 `--output_csv`:
@@ -211,15 +220,30 @@ It extracts 2048-dimensional ResNet50 features, fits `StandardScaler` + an RBF S
 on the training split, and reports both classifiers on the same held-out `Testing/`
 images. It saves both confusion matrices and `outputs/resnet50_svm.joblib`.
 
-## 6. Inspect a Grad-CAM heatmap
+## 6. Grad-CAM heatmaps
+
+Grid of held-out test slices per class, for both models (the same slices in each grid):
 
 ```bash
-python grad_cam.py --checkpoint outputs/resnet50_best.pt --image data_real/Testing/glioma/UCSF-PDGM-004_z071.jpg
+python grad_cam.py --checkpoints outputs/resnet50_best.pt outputs/efficientnet_b0_best.pt --per_class 6
 ```
 
-The overlay is saved to `outputs/gradcam.png`. Grad-CAM is a qualitative inspection
-tool, not evidence that the model is clinically reliable or attending to the correct
-medical features.
+Saves `outputs/gradcam_<model>.png` (rows = true class; title = prediction and
+confidence, red when wrong) and `outputs/gradcam_<model>_stats.csv`. The script also
+prints, per class, the share of the heat that falls on the black background and on
+the outer edge of the brain. High shares there mean the model is looking at the
+frame or skull rather than inside the brain, which is a sign of a dataset shortcut.
+Use `--seed` to draw different slices. Target layers: ResNet50 `layer4[-1]`,
+EfficientNet-B0 `features[-1]`.
+
+Single slice, optionally for a chosen class:
+
+```bash
+python grad_cam.py --checkpoint outputs/resnet50_best.pt --image data_real/Testing/glioma/UCSF-PDGM-004_z071.jpg --target_class meningioma
+```
+
+Grad-CAM is a qualitative inspection tool, not evidence that the model is clinically
+reliable or attending to the correct medical features.
 
 ## Project structure
 
@@ -237,9 +261,9 @@ brain_tumor_project/
   train.py                <- training loop, saves checkpoints + curves
   train_colab.ipynb       <- trains and compares both models on a Colab GPU
   compare_models.py       <- side-by-side results for several models
-  evaluate.py              <- metrics: accuracy/precision/recall/F1/confusion matrix
+  evaluate.py              <- metrics: accuracy, balanced acc, macro F1, per-class report, confusion matrix
   hybrid_svm.py            <- compares softmax and ResNet50-feature SVM classifiers
-  grad_cam.py              <- creates a Grad-CAM image overlay
+  grad_cam.py              <- Grad-CAM grids for ResNet50 / EfficientNet-B0
   requirements.txt
   outputs/                <- checkpoints, plots, results land here
 ```
